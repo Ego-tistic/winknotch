@@ -8,11 +8,13 @@ Attach it to a screen edge, tuck it into a corner, or let it float. Expand it fo
 
 - Media controls for players exposing Windows media sessions, including Spotify and Apple Music.
 - Album artwork, an animated visualizer, playback seeking, and system volume.
-- Clock, stopwatch, countdown timer, and time-of-day alarms with dismissible sounds.
+- Clock with expandable stopwatch, countdown timer, and time-of-day alarm controls.
 - App drawer with grid, list, and dock views. Choose your apps and bring existing windows to the foreground.
-- Dark, light, and custom color themes with a rectangular color picker, brightness control, and hex entry.
+- Dark, light, and custom color themes with a rectangular color picker, brightness control, hex entry, and optional custom text color.
 - Adjustable opacity and size, automatic hiding, edge placement, and optional startup at sign-in.
-- Smooth hover magnification and animated attachment, detachment, expansion, and collapse.
+- Smooth scrolling, hover magnification, and animated attachment, detachment, expansion, and collapse, with adjustable animation speed.
+- Cursor-responsive glare confined to the top-left and bottom-right corners.
+- Background app discovery and cached app icons for a faster app drawer.
 
 ## Run
 
@@ -30,7 +32,8 @@ Developed and tested on Windows 11. Other Windows versions have not been validat
 | Open settings | Gear button at the bottom right |
 | Show Media, Clock, and Apps tabs | Menu button at the bottom left |
 | Adjust volume | Mouse wheel over the island; dedicated scroll areas keep their normal behavior |
-| Switch tabs | Hold Shift and scroll |
+| Switch tabs | Hold Shift and scroll, or press Ctrl+Shift while pointing at the island |
+| Show or hide clock tools | Click the borderless expand/collapse control beneath the clock |
 | Move the island | Enable an unlocked placement mode, then hold right-click for half a second and drag |
 | Rearrange dock apps | Hold an app for a moment, then drag it left or right. Release to save; Escape cancels. |
 | Recover a misplaced island | Ctrl+Alt+I by default; configurable in Settings |
@@ -56,6 +59,11 @@ powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File tests/check-themes.
 powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File tests/check-settings-sliders.ps1
 powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File tests/check-windows-drawer.ps1
 powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File tests/check-dock-order.ps1
+powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File tests/check-app-icon-cache.ps1
+powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File tests/check-clock-and-text.ps1
+powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File tests/check-motion.ps1
+powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File tests/check-smooth-scrolling.ps1
+powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File tests/check-glare-speed.ps1
 ```
 
 These checks exercise theme contrast and persistence, slider geometry, button magnification, and restoration of an existing minimized window. Settings checks temporarily use the app's registry key and restore its original values afterward. Close the running app before testing.

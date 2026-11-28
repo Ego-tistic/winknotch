@@ -127,6 +127,10 @@ internal sealed class PlayerWindow : Window
     private bool updatingOpacity;
     private bool lightTheme;
     private bool customTheme;
+    private bool useCustomTextColor;
+    private Color customTextColor = Color.FromRgb(247, 248, 250);
+    private ColorControls inlineTextColorControls, windowTextColorControls;
+    private CheckBox inlineTextColorToggle, windowTextColorToggle;
     private Color customThemeColor = Color.FromRgb(82, 109, 154);
     private ColorControls inlineColorControls, windowColorControls;
     private ComboBox windowThemeChoice;
@@ -181,6 +185,7 @@ internal sealed class PlayerWindow : Window
     private double lastTabScroll = Double.NegativeInfinity;
     private double lastTabScrollEvent = Double.NegativeInfinity;
     private int tabScrollDelta;
+    private bool tabChordDown;
     private double openWidth = MediaWidth;
     private double openHeight = MediaHeight;
     private bool tabsOpen;
@@ -234,6 +239,9 @@ internal sealed class PlayerWindow : Window
     private readonly TextBlock appStatus = Label(12, "#FFFFFF");
     private Button chooseAppsButton;
     private bool appsLoading;
+    private readonly HashSet<string> appIconsPending = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+    private readonly System.Threading.SemaphoreSlim appIconWorkers = new System.Threading.SemaphoreSlim(2);
+    private bool appClosing;
     private readonly List<AppEntry> appEntries = new List<AppEntry>();
     private bool appsLoaded;
     private readonly TextBlock compactClock = Label(21, "#FFFFFF");
@@ -244,6 +252,9 @@ internal sealed class PlayerWindow : Window
     private readonly TextBlock stopwatchDisplay = Label(24, "#FFFFFF");
     private readonly TextBlock alarmNotice = Label(13, "#FFFFFF");
     private int clockToolIndex;
+    private bool clockToolsExpanded;
+    private StackPanel clockActions;
+    private Button clockToolsToggle;
     private DateTime? alarmAt;
     private DateTime? wakeUpAt;
     private readonly TextBlock alarmStatus = Label(12, "#FFFFFF");
@@ -291,7 +302,114 @@ internal sealed class PlayerWindow : Window
     private readonly Button play;
     private readonly Border[] bars = new Border[12];
     private readonly Stopwatch clock = Stopwatch.StartNew();
-    private readonly DispatcherTimer timer;
+    private readonly EventHandler renderFrame;
+    private TimeSpan lastRenderTime = TimeSpan.MinValue;
+    private double expansionVelocity, tabsVelocity, sinkVelocity, widthVelocity, heightVelocity;
+    private double dockScrollVelocity;
+    private static double animationSpeed = 1;
+    private double templateAnimationSpeed;
+    private bool syncingAnimationSpeed;
+    private readonly List<Slider> animationSpeedSliders = new List<Slider>();
+
+    private UIElement BuildAnimationSpeedControl()
+    {
+        var panel = new StackPanel { Margin = new Thickness(0, 12, 0, 0) };
+        var label = new TextBlock();
+        label.SetBinding(TextBlock.ForegroundProperty, new System.Windows.Data.Binding("Foreground") { Source = opacityText });
+        var slider = new Slider { Minimum = 50, Maximum = 200, Value = animationSpeed * 100,
+            TickFrequency = 5, IsSnapToTickEnabled = true, IsMoveToPointEnabled = true, Margin = new Thickness(0, 6, 0, 0) };
+        AutomationProperties.SetName(slider, "Animation speed");
+        label.Text = "Animation speed  " + slider.Value.ToString("0") + "%";
+        slider.ValueChanged += delegate
+        {
+            label.Text = "Animation speed  " + slider.Value.ToString("0") + "%";
+            if (syncingAnimationSpeed || updatingAppearance) return;
+            animationSpeed = slider.Value / 100;
+            SyncAnimationSpeed();
+            if (!slider.IsMouseCaptureWithin) { ApplyAppearance(); SaveSettings(); }
+        };
+        slider.AddHandler(Thumb.DragCompletedEvent, new DragCompletedEventHandler(delegate { ApplyAppearance(); SaveSettings(); }));
+        slider.LostMouseCapture += delegate { ApplyAppearance(); SaveSettings(); };
+        animationSpeedSliders.Add(slider);
+        panel.Children.Add(label);
+        panel.Children.Add(slider);
+        return panel;
+    }
+
+    private void SyncAnimationSpeed()
+    {
+        syncingAnimationSpeed = true;
+        foreach (var slider in animationSpeedSliders) slider.Value = animationSpeed * 100;
+        syncingAnimationSpeed = false;
+    }
+
+    private static TimeSpan AnimationDuration(double milliseconds)
+    {
+        return TimeSpan.FromMilliseconds(milliseconds / animationSpeed);
+    }
+
+    private static string AnimationMarkup(string markup)
+    {
+        return markup.Replace("<DoubleAnimation ", "<DoubleAnimation SpeedRatio='" + animationSpeed.ToString(System.Globalization.CultureInfo.InvariantCulture) + "' ");
+    }
+    private readonly List<SmoothScrollState> smoothScrollers = new List<SmoothScrollState>();
+
+    private sealed class SmoothScrollState
+    {
+        public ScrollViewer View;
+        public double Target, Velocity;
+        public bool Active;
+    }
+
+    private void EnableSmoothScrolling(ScrollViewer view)
+    {
+        view.CanContentScroll = false;
+        var state = new SmoothScrollState { View = view };
+        smoothScrollers.Add(state);
+        view.Unloaded += delegate { state.Active = false; state.Velocity = 0; };
+        view.PreviewMouseWheel += delegate(object sender, MouseWheelEventArgs args)
+        {
+            if (args.Handled || args.Delta == 0 || (Keyboard.Modifiers & ModifierKeys.Shift) != 0) return;
+            if (view == appScroll && appsDock && !editingApps) return;
+            DependencyObject source = args.OriginalSource as DependencyObject;
+            while (source != null && source != view)
+            {
+                if (source is Slider || source is ComboBox || source is TextBox) return;
+                var content = source as FrameworkContentElement;
+                source = content != null ? content.Parent : VisualTreeHelper.GetParent(source);
+            }
+            if (view.ScrollableHeight <= 0) return;
+            if (!state.Active) { state.Target = view.VerticalOffset; state.Velocity = 0; }
+            double distance = SystemParameters.WheelScrollLines < 0 ? view.ViewportHeight : Math.Max(1, SystemParameters.WheelScrollLines) * 18;
+            state.Target = Clamp(state.Target - args.Delta / 120.0 * distance, 0, view.ScrollableHeight);
+            state.Active = true;
+            args.Handled = true;
+        };
+    }
+
+    private void AnimateScrolling(double delta)
+    {
+        foreach (var state in smoothScrollers)
+        {
+            var view = state.View;
+            if (!state.Active) continue;
+            if (!view.IsVisible || (view.IsMouseOver && Mouse.LeftButton == MouseButtonState.Pressed))
+            {
+                state.Active = false;
+                state.Velocity = 0;
+                continue;
+            }
+            state.Target = Clamp(state.Target, 0, view.ScrollableHeight);
+            double offset = SpringToward(view.VerticalOffset, state.Target, ref state.Velocity, 24, delta);
+            view.ScrollToVerticalOffset(offset);
+            if (Math.Abs(offset - state.Target) < .05 && Math.Abs(state.Velocity) < 1)
+            {
+                view.ScrollToVerticalOffset(state.Target);
+                state.Active = false;
+                state.Velocity = 0;
+            }
+        }
+    }
     private double lastFrame;
     private double lastHover = -1;
     private double progress;
@@ -346,14 +464,7 @@ internal sealed class PlayerWindow : Window
             if (Math.Abs(tabScrollDelta) < 120) return;
             lastTabScroll = scrollNow;
             tabScrollDelta = 0;
-            int current = CurrentPage(clock.Elapsed.TotalSeconds);
-            int[] pages = { 0, 1, 3 };
-            int index = Array.IndexOf(pages, current);
-            if (index < 0) index = 0;
-            index = (index + (args.Delta < 0 ? 1 : 2)) % pages.Length;
-            settingsOpen = false;
-            tabsOpen = true;
-            SelectTab(pages[index]);
+            CycleIslandTab(args.Delta < 0 ? 1 : -1);
             args.Handled = true;
         };
         MouseWheel += delegate(object sender, MouseWheelEventArgs args)
@@ -532,12 +643,19 @@ internal sealed class PlayerWindow : Window
         ApplyAppearance();
         ShowIdle("Waiting for playback");
         DrawFrame(0, 0);
-        timer = new DispatcherTimer(DispatcherPriority.Render) { Interval = TimeSpan.FromMilliseconds(16) };
-        timer.Tick += delegate { Tick(); };
-        Loaded += delegate { timer.Start(); };
+        renderFrame = delegate(object sender, EventArgs args)
+        {
+            var frame = (RenderingEventArgs)args;
+            if (frame.RenderingTime == lastRenderTime) return;
+            lastRenderTime = frame.RenderingTime;
+            Tick();
+        };
+        Loaded += delegate { lastFrame = clock.Elapsed.TotalSeconds; CompositionTarget.Rendering += renderFrame; };
+        Loaded += delegate { Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.ApplicationIdle, new Action(LoadApps)); };
         Closed += delegate
         {
-            timer.Stop();
+            appClosing = true;
+            CompositionTarget.Rendering -= renderFrame;
             alarmPlayer.Stop();
             alarmPlayer.Dispose();
             if (alarmAudio != null) alarmAudio.Dispose();
@@ -810,6 +928,8 @@ internal sealed class PlayerWindow : Window
         PollController(now);
         double playbackDelta = Math.Max(0, now - lastFrame);
         double delta = Math.Min(playbackDelta, 0.05);
+        delta *= animationSpeed;
+        AnimateScrolling(delta);
         if (appsDock && !editingApps && appScroll != null)
         {
             if (dockReordering)
@@ -821,7 +941,7 @@ internal sealed class PlayerWindow : Window
             }
             dockScrollTarget = Math.Max(0, Math.Min(appScroll.ScrollableWidth, dockScrollTarget));
             double offset = appScroll.HorizontalOffset;
-            double next = offset + (dockScrollTarget - offset) * (1 - Math.Exp(-15 * delta));
+            double next = SpringToward(offset, dockScrollTarget, ref dockScrollVelocity, 24, delta);
             appScroll.ScrollToHorizontalOffset(Math.Abs(next - dockScrollTarget) < 0.25 ? dockScrollTarget : next);
         }
         lastFrame = now;
@@ -832,6 +952,8 @@ internal sealed class PlayerWindow : Window
         double previousWidth = openWidth;
         double previousHeight = openHeight;
         NativePoint screenPoint;
+        bool tabChord = GetAsyncKeyState(0x10) < 0 && GetAsyncKeyState(0x11) < 0 && GetAsyncKeyState(0x12) >= 0
+            && GetAsyncKeyState(0x5B) >= 0 && GetAsyncKeyState(0x5C) >= 0;
         if (GetCursorPos(out screenPoint))
         {
             DragIsland(screenPoint, now);
@@ -841,31 +963,33 @@ internal sealed class PlayerWindow : Window
             outsideClickButtonDown = buttonDown;
             bool nearDock = hideAutomatically && edge != DockEdge.Floating && IsNearDock(cursor);
             bool overIsland = islandFrame.Contains(cursor) || gapFrame.Contains(cursor) || nearDock;
+            if (overIsland && tabChord && !tabChordDown && !recordingShortcut && !draggingIsland && !dockReordering) CycleIslandTab(1);
             if (overIsland || draggingIsland || tabsOpen || settingsOpen) lastDockActivity = now;
             if (!overIsland) suppressHover = false;
             else if (!suppressHover && sinkProgress < 0.18 && !draggingIsland && tension < 1)
                 lastHover = now;
         }
 
+        tabChordDown = tabChord;
         double targetWidth = IsSideDock ? SideMediaWidth : measuredMediaWidth;
         double targetHeight = IsSideDock ? SideMediaHeight : MediaHeight;
-        openWidth = ResizeToward(openWidth, page == 3 ? (appsDock && !editingApps ? 420 : 340) : page == 1 ? (clockToolIndex >= 2 ? 304 : ClockWidth) : page == 2 ? SettingsWidth : targetWidth, delta);
-        double clockHeight = alarmRinging ? 252 : clockToolIndex >= 2 ? 310 : clockToolIndex == 1 ? 218 : 184;
-        openHeight = ResizeToward(openHeight, page == 3 ? appDrawerHeight : page == 1 ? clockHeight : page == 2 ? SettingsHeight : targetHeight, delta);
+        openWidth = SpringToward(openWidth, page == 3 ? (appsDock && !editingApps ? 420 : 340) : page == 1 ? (clockToolIndex >= 2 ? 304 : ClockWidth) : page == 2 ? SettingsWidth : targetWidth, ref widthVelocity, 19, delta);
+        double clockHeight = alarmRinging ? 252 : clockToolIndex >= 2 ? 310 : clockToolIndex == 1 ? 228 : clockToolsExpanded ? 200 : 144;
+        openHeight = SpringToward(openHeight, page == 3 ? appDrawerHeight : page == 1 ? clockHeight : page == 2 ? SettingsHeight : targetHeight, ref heightVelocity, 19, delta);
         dragEnergy *= Math.Exp(-4.6 * delta);
         if (!draggingIsland) tension = ResizeToward(tension, 0, delta);
         if (dragEnergy < 0.003) dragEnergy = 0;
         dragPhase = (dragPhase + (16 + 5 * dragEnergy) * delta) % (2 * Math.PI);
 
-        bool hoverOpen = now - lastHover < 0.23 && now - attachStarted >= 0.52
+        bool hoverOpen = now - lastHover < 0.23 && (now - attachStarted) * animationSpeed >= 0.52
             && (!alarmRinging || progress > 0.75);
         bool open = !draggingIsland && (controllerMode || now < revealUntil || tabsOpen || settingsOpen || hoverOpen
             || timeline.IsMouseCaptureWithin || volumeSlider.IsMouseCaptureWithin || panel.ContextMenu.IsOpen);
-        progress = Math.Max(0, Math.Min(1, progress + delta * (open ? 2.65 : -3.2)));
-        tabProgress = Math.Max(0, Math.Min(1, tabProgress + delta * (tabsOpen ? 5 : -5)));
+        progress = SpringToward(progress, open ? 1 : 0, ref expansionVelocity, 16, delta);
+        tabProgress = SpringToward(tabProgress, tabsOpen ? 1 : 0, ref tabsVelocity, 21, delta);
         bool sink = hideAutomatically && edge != DockEdge.Floating && !dragArmed && !open && settingsWindow == null
             && progress <= 0.01 && now - lastDockActivity > 1.35;
-        sinkProgress = Math.Max(0, Math.Min(1, sinkProgress + delta * (sink ? 3.0 : -4.7)));
+        sinkProgress = SpringToward(sinkProgress, sink ? 1 : 0, ref sinkVelocity, 20, delta);
         if (now - lastPoll >= 0.6)
         {
             lastPoll = now;
@@ -1018,7 +1142,7 @@ internal sealed class PlayerWindow : Window
         double compactHeight = alarmRinging ? 78 : compactAlarm ? ClosedHeight : IsSideDock ? (compactIsClock ? SideClockDisplayHeight : SideClosedHeight) : ClosedHeight;
         if (batteryVisible && IsSideDock) compactHeight += 30;
         double height = compactHeight + (openHeight - compactHeight) * eased;
-        double ripple = (now - rippleStarted) / 0.95;
+        double ripple = (now - rippleStarted) * animationSpeed / 0.95;
         bool rippleActive = edge == DockEdge.Floating && ripple >= 0 && ripple < 1;
         double compression = Math.Pow(Clamp(tension / StickyStretch, 0, 1), 0.82);
         double verticalCompression = IsSideDock ? 1 : 0;
@@ -1040,7 +1164,7 @@ internal sealed class PlayerWindow : Window
         double wobble = 0.15 * dragEnergy * Math.Sin(dragPhase);
         width *= 1 + wobble;
         height *= 1 - wobble;
-        double attachment = (now - attachStarted) / 1.05;
+        double attachment = (now - attachStarted) * animationSpeed / 1.05;
         bool attachActive = edge == attachedEdge && attachment >= 0 && attachment < 1;
         DockEdge corner = CornerEdge();
         if (progress != lastShapeProgress || tabProgress != lastTabProgress || width != panel.Width || height != panel.Height
@@ -1105,7 +1229,7 @@ internal sealed class PlayerWindow : Window
         recoveryFlash.Height = glassFrame.Height;
         recoveryFlash.Clip = glassSurface.Clip;
         Place(recoveryFlash, glassFrame.X, glassFrame.Y);
-        attachmentParticles.Frame(islandFrame, attachedEdge, attachActive ? (now - attachStarted) / 0.67 : 1);
+        attachmentParticles.Frame(islandFrame, attachedEdge, attachActive ? (now - attachStarted) * animationSpeed / 0.67 : 1);
 
         int page = CurrentPage(now);
         double compactOpacity = 1 - Math.Min(1, progress * 2.5);
@@ -1143,6 +1267,11 @@ internal sealed class PlayerWindow : Window
         clockPage.Opacity = settingsPage.Opacity = pageOpacity;
         batteryStatus.Opacity = pageOpacity;
         expandedBattery.Opacity = pageOpacity;
+        expandedBattery.HorizontalAlignment = page == 1 ? HorizontalAlignment.Right : HorizontalAlignment.Center;
+        expandedBattery.Margin = page == 1 ? new Thickness(0, 0, 52, 13) : new Thickness(45, 0, 45, 13);
+        clockToolsToggle.Opacity = pageOpacity;
+        clockToolsToggle.Visibility = page == 1 && pageOpacity > 0 && !(tabsOpen && CornerEdge() != DockEdge.Floating) ? Visibility.Visible : Visibility.Hidden;
+        clockToolsToggle.IsHitTestVisible = progress >= .88;
         clockPage.IsHitTestVisible = settingsPage.IsHitTestVisible = progress >= 0.76;
         artwork.Opacity = page == 0 && !compactIsClock ? 1
             : ((!compactIsClock ? compactOpacity : 0) + (page == 0 ? pageOpacity : 0));
@@ -1461,6 +1590,24 @@ internal sealed class PlayerWindow : Window
         return settingsOpen ? 2 : tabsOpen ? selectedTab : playing ? 0 : (preferredPage == 1 || ShouldShowClock(now) ? 1 : 0);
     }
 
+    // Analytic critically damped motion keeps velocity through direction changes and
+    // behaves consistently at different display refresh rates without overshoot.
+    private static double SpringToward(double current, double target, ref double velocity, double frequency, double delta)
+    {
+        if (delta <= 0) return current;
+        double offset = current - target;
+        double decay = Math.Exp(-frequency * delta);
+        double impulse = velocity + frequency * offset;
+        double next = target + (offset + impulse * delta) * decay;
+        velocity = (velocity - frequency * impulse * delta) * decay;
+        if (offset == 0 || (next - target) * offset < 0 || (Math.Abs(next - target) < 0.0001 && Math.Abs(velocity) < 0.002))
+        {
+            velocity = 0;
+            return target;
+        }
+        return next;
+    }
+
     private static double ResizeToward(double current, double target, double delta)
     {
         if (Math.Abs(target - current) < 0.35) return target;
@@ -1500,7 +1647,7 @@ internal sealed class PlayerWindow : Window
         dateLabel.Margin = new Thickness(0, 4, 0, 0);
         clockPage.Children.Add(largeClock);
         clockPage.Children.Add(dateLabel);
-        var clockActions = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 12, 0, 0) };
+        clockActions = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 12, 0, 0), Visibility = Visibility.Collapsed };
         foreach (var item in new[] { Control("Stopwatch", "⏱ Stopwatch", OpenStopwatch),
             Control("Countdown", "⏳ Timer", OpenAlarm), Control("Wake-up alarm", "⏰ Wake-up", OpenWakeUp) })
         {
@@ -1524,6 +1671,19 @@ internal sealed class PlayerWindow : Window
         clockPage.Children.Add(dismissAlarm);
         alarmNotice.MouseLeftButtonUp += delegate { if (alarmRinging) DismissAlarm(); else alarmNotice.Text = ""; };
         layers.Children.Add(clockPage);
+        clockToolsToggle = Control("Expand clock tools", "", ToggleClockTools);
+        clockToolsToggle.Content = new TextBlock { Text = "expand\n⌄", TextAlignment = TextAlignment.Center, LineHeight = 11, LineStackingStrategy = LineStackingStrategy.BlockLineHeight };
+        clockToolsToggle.Width = 94;
+        clockToolsToggle.Height = 28;
+        clockToolsToggle.FontFamily = new FontFamily("Segoe UI");
+        clockToolsToggle.FontSize = 10;
+        clockToolsToggle.Background = Brushes.Transparent;
+        clockToolsToggle.BorderThickness = new Thickness(0);
+        clockToolsToggle.HorizontalAlignment = HorizontalAlignment.Center;
+        clockToolsToggle.VerticalAlignment = VerticalAlignment.Bottom;
+        clockToolsToggle.Margin = new Thickness(0, 0, 0, 9);
+        clockToolsToggle.Visibility = Visibility.Hidden;
+        layers.Children.Add(clockToolsToggle);
         surface.Children.Add(recoveryFlash);
 
         themeButton = Control("Switch theme", "Dark", delegate
@@ -1553,6 +1713,7 @@ internal sealed class PlayerWindow : Window
         inlineAppearanceCard.Body.Children.Add(themeRow);
         inlineColorControls = BuildColorControls();
         inlineAppearanceCard.Body.Children.Add(inlineColorControls.Root);
+        inlineAppearanceCard.Body.Children.Add(BuildTextColorControls(false));
         opacityText.Margin = new Thickness(0, 12, 0, 5);
         inlineAppearanceCard.Body.Children.Add(opacityText);
         AutomationProperties.SetName(inlineOpacity, "Glass opacity");
@@ -1560,10 +1721,12 @@ internal sealed class PlayerWindow : Window
         inlineAppearanceCard.Body.Children.Add(inlineOpacity);
         inlinePlacement = BuildPlacementSettings();
         inlineAppearanceCard.Body.Children.Add(inlinePlacement.Appearance);
+        inlineAppearanceCard.Body.Children.Add(BuildAnimationSpeedControl());
         settingsContent.Children.Add(inlineAppearanceCard);
         settingsContent.Children.Add(inlinePlacement.Root);
         settingsPage.Content = settingsContent;
         settingsPage.Resources.Add(typeof(ScrollBar), CreateGlassScrollBarStyle());
+        EnableSmoothScrolling(settingsPage);
         layers.Children.Add(settingsPage);
         AutomationProperties.SetName(appSearch, "Search apps");
         appSearch.ToolTip = "Search installed apps";
@@ -1633,6 +1796,7 @@ internal sealed class PlayerWindow : Window
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
         };
         appScroll.Resources.Add(typeof(ScrollBar), CreateGlassScrollBarStyle());
+        EnableSmoothScrolling(appScroll);
         dockCanvas.Children.Add(dockRows);
         dockCanvas.SetBinding(FrameworkElement.MinWidthProperty,
             new System.Windows.Data.Binding("ViewportWidth") { Source = appScroll });
@@ -1715,6 +1879,22 @@ internal sealed class PlayerWindow : Window
         UpdateTabAppearance();
     }
 
+    private static int NextIslandTab(int current, int direction)
+    {
+        int[] pages = { 0, 1, 3 };
+        int index = Array.IndexOf(pages, current);
+        if (index < 0) index = 0;
+        return pages[(index + (direction < 0 ? 2 : 1)) % pages.Length];
+    }
+
+    private void CycleIslandTab(int direction)
+    {
+        int next = NextIslandTab(CurrentPage(clock.Elapsed.TotalSeconds), direction);
+        settingsOpen = false;
+        tabsOpen = true;
+        SelectTab(next);
+    }
+
     private void CloseDrawerSettings()
     {
         editingApps = false;
@@ -1735,9 +1915,9 @@ internal sealed class PlayerWindow : Window
         drawerSearchOpen = !drawerSearchOpen;
         var easing = new CubicEase { EasingMode = EasingMode.EaseOut };
         appSearch.BeginAnimation(FrameworkElement.WidthProperty, new DoubleAnimation(
-            drawerSearchOpen ? 205 : 0, TimeSpan.FromMilliseconds(220)) { EasingFunction = easing });
+            drawerSearchOpen ? 205 : 0, AnimationDuration(220)) { EasingFunction = easing });
         appSearch.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(
-            drawerSearchOpen ? 1 : 0, TimeSpan.FromMilliseconds(180)));
+            drawerSearchOpen ? 1 : 0, AnimationDuration(180)));
         appSearch.IsHitTestVisible = drawerSearchOpen;
         if (drawerSearchOpen)
         {
@@ -1757,13 +1937,19 @@ internal sealed class PlayerWindow : Window
         RenderApps();
     }
 
-    private sealed class AppEntry
+    private sealed class AppEntry : System.ComponentModel.INotifyPropertyChanged
     {
         public string Name;
         public string Target;
         public string Executable;
         public string AppId;
-        public BitmapSource Icon;
+        private BitmapSource icon;
+        public BitmapSource Icon
+        {
+            get { return icon; }
+            set { icon = value; if (PropertyChanged != null) PropertyChanged(this, new System.ComponentModel.PropertyChangedEventArgs("Icon")); }
+        }
+        public event System.ComponentModel.PropertyChangedEventHandler PropertyChanged;
     }
 
     private static bool WindowBelongsToApp(IntPtr window, AppEntry entry, Dictionary<uint, bool> cache)
@@ -1881,9 +2067,9 @@ internal sealed class PlayerWindow : Window
             }
             var result = new List<AppEntry>(found.Values);
             result.Sort((a, b) => StringComparer.CurrentCultureIgnoreCase.Compare(a.Name, b.Name));
-            foreach (var entry in result) entry.Icon = ReadAppIcon(entry.Target);
             return result;
         });
+        if (appClosing) return;
         appEntries.AddRange(entries);
         appsLoading = false;
         appsLoaded = true;
@@ -2121,7 +2307,7 @@ internal sealed class PlayerWindow : Window
             var button = (Button)dockRows.Children[i];
             var slide = (TranslateTransform)((TransformGroup)button.RenderTransform).Children[1];
             double offset = i > dockDragFrom && i <= target ? -step : i < dockDragFrom && i >= target ? step : 0;
-            slide.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(offset, TimeSpan.FromMilliseconds(150))
+            slide.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(offset, AnimationDuration(150))
             { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
         }
     }
@@ -2171,22 +2357,86 @@ internal sealed class PlayerWindow : Window
     {
         bool gridTile = (appsGrid || appsDock) && !editingApps;
         var tile = new StackPanel { Orientation = gridTile ? Orientation.Vertical : Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        if (entry.Icon != null)
-        {
-            var logo = new Image { Source = entry.Icon, Width = appsDock && !editingApps ? 32 : gridTile ? 30 : 26, Height = appsDock && !editingApps ? 32 : gridTile ? 30 : 26, Margin = gridTile ? new Thickness(0, 0, 0, showTitle ? 6 : 0) : new Thickness(0, 0, showTitle ? 9 : 0, 0) };
-            RenderOptions.SetBitmapScalingMode(logo, BitmapScalingMode.HighQuality);
-            tile.Children.Add(logo);
-        }
-        else
-        {
-            var fallback = Label(22, lightTheme ? "#27303D" : "#E8EFFA");
-            fallback.Text = "▣";
-            fallback.Margin = new Thickness(0, 0, showTitle ? 9 : 0, 0);
-            tile.Children.Add(fallback);
-        }
+        double iconSize = appsDock && !editingApps ? 32 : gridTile ? 30 : 26;
+        var iconFrame = new Grid { Width = iconSize, Height = iconSize,
+            Margin = gridTile ? new Thickness(0, 0, 0, showTitle ? 6 : 0) : new Thickness(0, 0, showTitle ? 9 : 0, 0) };
+        var logo = new Image { Stretch = Stretch.Uniform };
+        logo.SetBinding(Image.SourceProperty, new System.Windows.Data.Binding("Icon") { Source = entry });
+        RenderOptions.SetBitmapScalingMode(logo, BitmapScalingMode.HighQuality);
+        var fallback = Label(22, lightTheme ? "#27303D" : "#E8EFFA");
+        fallback.Text = "▣";
+        fallback.HorizontalAlignment = HorizontalAlignment.Center;
+        fallback.VerticalAlignment = VerticalAlignment.Center;
+        var fallbackStyle = new Style(typeof(TextBlock));
+        fallbackStyle.Setters.Add(new Setter(UIElement.VisibilityProperty, Visibility.Collapsed));
+        var missing = new DataTrigger { Binding = new System.Windows.Data.Binding("Icon") { Source = entry }, Value = null };
+        missing.Setters.Add(new Setter(UIElement.VisibilityProperty, Visibility.Visible));
+        fallbackStyle.Triggers.Add(missing);
+        fallback.Style = fallbackStyle;
+        iconFrame.Children.Add(fallback);
+        iconFrame.Children.Add(logo);
+        tile.Children.Add(iconFrame);
+        QueueAppIcon(entry);
         if (showTitle)
             tile.Children.Add(new TextBlock { Text = entry.Name, FontSize = appsDock && !editingApps ? 10 : 12, MaxWidth = appsDock && !editingApps ? 48 : gridTile ? 68 : 206, TextAlignment = gridTile ? TextAlignment.Center : TextAlignment.Left, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis });
         return tile;
+    }
+
+    private async void QueueAppIcon(AppEntry entry)
+    {
+        if (entry.Icon != null || appClosing || !appIconsPending.Add(entry.Target)) return;
+        try
+        {
+            await appIconWorkers.WaitAsync();
+            BitmapSource icon = null;
+            try
+            {
+                if (!appClosing) icon = await Task.Run(() => ReadCachedAppIcon(entry.Target));
+            }
+            finally { appIconWorkers.Release(); }
+            if (!appClosing) entry.Icon = icon;
+        }
+        catch (Exception error) { Debug.WriteLine(error); }
+        finally { appIconsPending.Remove(entry.Target); }
+    }
+
+    private static string AppIconCachePath(string target)
+    {
+        using (var hash = System.Security.Cryptography.SHA256.Create())
+        {
+            string name = BitConverter.ToString(hash.ComputeHash(System.Text.Encoding.UTF8.GetBytes(target.ToUpperInvariant()))).Replace("-", "");
+            return System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "WinKnotch", "IconCache", name + ".png");
+        }
+    }
+
+    private static BitmapSource ReadCachedAppIcon(string target)
+    {
+        string path = AppIconCachePath(target);
+        try
+        {
+            if (System.IO.File.Exists(path) && DateTime.UtcNow - System.IO.File.GetLastWriteTimeUtc(path) < TimeSpan.FromDays(7))
+            {
+                using (var stream = System.IO.File.OpenRead(path))
+                {
+                    var image = new BitmapImage();
+                    image.BeginInit(); image.CacheOption = BitmapCacheOption.OnLoad; image.StreamSource = stream; image.EndInit(); image.Freeze();
+                    return image;
+                }
+            }
+        }
+        catch (Exception error) { Debug.WriteLine(error); }
+        BitmapSource result = ReadAppIcon(target);
+        if (result != null)
+        {
+            try
+            {
+                System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(path));
+                var encoder = new PngBitmapEncoder(); encoder.Frames.Add(BitmapFrame.Create(result));
+                using (var stream = System.IO.File.Create(path)) encoder.Save(stream);
+            }
+            catch (Exception error) { Debug.WriteLine(error); }
+        }
+        return result;
     }
 
     private static void AnimateDockApp(Button button, bool raised)
@@ -2194,7 +2444,7 @@ internal sealed class PlayerWindow : Window
         var group = (TransformGroup)button.RenderTransform;
         var scale = (ScaleTransform)group.Children[0];
         var lift = (TranslateTransform)group.Children[1];
-        Func<double, DoubleAnimation> motion = value => new DoubleAnimation(value, TimeSpan.FromMilliseconds(210))
+        Func<double, DoubleAnimation> motion = value => new DoubleAnimation(value, AnimationDuration(210))
         {
             EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
         };
@@ -2308,6 +2558,24 @@ internal sealed class PlayerWindow : Window
         clockTool.Children.Clear();
         largeClock.Visibility = index == 0 ? Visibility.Visible : Visibility.Collapsed;
         dateLabel.Visibility = index == 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (index != 0) clockToolsExpanded = true;
+        UpdateClockToolsToggle();
+    }
+
+    private void ToggleClockTools()
+    {
+        clockToolsExpanded = !clockToolsExpanded;
+        if (!clockToolsExpanded) PrepareClockTool(0);
+        UpdateClockToolsToggle();
+    }
+
+    private void UpdateClockToolsToggle()
+    {
+        clockActions.Visibility = clockToolsExpanded ? Visibility.Visible : Visibility.Collapsed;
+        if (clockToolsToggle == null) return;
+        ((TextBlock)clockToolsToggle.Content).Text = clockToolsExpanded ? "⌃\ncollapse" : "expand\n⌄";
+        AutomationProperties.SetName(clockToolsToggle, clockToolsExpanded ? "Collapse clock tools" : "Expand clock tools");
+        clockToolsToggle.ToolTip = clockToolsExpanded ? "Hide clock tools" : "Show stopwatch, timer, and wake-up";
     }
 
     private Button ClockToolButton(string name, string caption, Action action)
@@ -3214,7 +3482,7 @@ internal sealed class PlayerWindow : Window
                     double target = active && candidate == hovered ? 1.22 :
                         active && ((sameRow && gapX < 22) || (sameColumn && gapY < 16)) ? 1.10 : 1;
                     foreach (var property in new[] { ScaleTransform.ScaleXProperty, ScaleTransform.ScaleYProperty })
-                        scale.BeginAnimation(property, new DoubleAnimation(target, TimeSpan.FromMilliseconds(190))
+                        scale.BeginAnimation(property, new DoubleAnimation(target, AnimationDuration(190))
                         { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
                 }
             }
@@ -3228,7 +3496,7 @@ internal sealed class PlayerWindow : Window
         var storyboard = new Storyboard();
         foreach (var property in new[] { ScaleTransform.ScaleXProperty, ScaleTransform.ScaleYProperty })
         {
-            var animation = new DoubleAnimation(scale, TimeSpan.FromMilliseconds(milliseconds))
+            var animation = new DoubleAnimation(scale, AnimationDuration(milliseconds))
             {
                 EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
             };
@@ -3294,6 +3562,10 @@ internal sealed class PlayerWindow : Window
                 try { customThemeColor = (Color)ColorConverter.ConvertFromString((string)key.GetValue("CustomColor", "#526D9A")); }
                 catch (FormatException) { customThemeColor = Color.FromRgb(82, 109, 154); }
                 customThemeColor = Color.FromRgb(customThemeColor.R, customThemeColor.G, customThemeColor.B);
+                useCustomTextColor = (int)key.GetValue("UseCustomTextColor", 0) != 0;
+                try { customTextColor = (Color)ColorConverter.ConvertFromString((string)key.GetValue("CustomTextColor", "#F7F8FA")); }
+                catch (FormatException) { customTextColor = Color.FromRgb(247, 248, 250); }
+                customTextColor = Color.FromRgb(customTextColor.R, customTextColor.G, customTextColor.B);
                 lightTheme = theme == "Light" || customTheme && IsLightColor(customThemeColor);
                 int opacity = (int)key.GetValue("Opacity", 92);
                 glassOpacity = Math.Max(0, Math.Min(100, opacity)) / 100.0;
@@ -3301,6 +3573,7 @@ internal sealed class PlayerWindow : Window
                 placementMode = (PlacementMode)Math.Max(0, Math.Min(2, mode));
                 hideAutomatically = (int)key.GetValue("HideAutomatically", 0) != 0;
                 islandScale = Math.Max(60, Math.Min(150, (int)key.GetValue("IslandSize", 100))) / 100.0;
+                animationSpeed = Math.Max(50, Math.Min(200, (int)key.GetValue("AnimationSpeed", 100))) / 100.0;
                 alarmSound = Math.Max(0, Math.Min(AlarmSounds.Length - 1, (int)key.GetValue("AlarmSound", 0)));
                 controllerEnabled = (int)key.GetValue("ControllerEnabled", 1) != 0;
                 use24HourTime = (int)key.GetValue("Use24HourTime", 0) != 0;
@@ -3330,7 +3603,10 @@ internal sealed class PlayerWindow : Window
             {
                 key.SetValue("Theme", customTheme ? "Custom" : lightTheme ? "Light" : "Dark");
                 key.SetValue("CustomColor", ColorHex(customThemeColor));
+                key.SetValue("UseCustomTextColor", useCustomTextColor ? 1 : 0);
+                key.SetValue("CustomTextColor", ColorHex(customTextColor));
                 key.SetValue("IslandSize", (int)Math.Round(islandScale * 100));
+                key.SetValue("AnimationSpeed", (int)Math.Round(animationSpeed * 100));
                 key.SetValue("AlarmSound", alarmSound);
                 key.SetValue("ControllerEnabled", controllerEnabled ? 1 : 0);
                 key.SetValue("Use24HourTime", use24HourTime ? 1 : 0);
@@ -3354,6 +3630,18 @@ internal sealed class PlayerWindow : Window
 
     private void ApplyAppearance()
     {
+        SyncAnimationSpeed();
+        bool refreshMotion = templateAnimationSpeed != animationSpeed;
+        templateAnimationSpeed = animationSpeed;
+        if (refreshMotion)
+        {
+            timeline.Template = CreateTimelineTemplate(true);
+            volumeSlider.Template = CreateTimelineTemplate(true);
+            settingsPage.Resources[typeof(ScrollBar)] = CreateGlassScrollBarStyle();
+            if (appScroll != null) appScroll.Resources[typeof(ScrollBar)] = CreateGlassScrollBarStyle();
+            var externalScroll = settingsWindow == null ? null : settingsWindow.Content as ScrollViewer;
+            if (externalScroll != null) externalScroll.Resources[typeof(ScrollBar)] = CreateGlassScrollBarStyle();
+        }
         if (customTheme) lightTheme = IsLightColor(customThemeColor);
         var fill = customTheme
             ? Gradient(ColorHex(MixColor(customThemeColor, Colors.White, .12)), ColorHex(MixColor(customThemeColor, Colors.White, .05)), ColorHex(customThemeColor), ColorHex(MixColor(customThemeColor, Colors.Black, .08)))
@@ -3368,7 +3656,7 @@ internal sealed class PlayerWindow : Window
             ? Gradient("#FFFFFFFF", "#E8FFFFFF", "#55858B98", "#B0FFFFFF")
             : Gradient("#86FFFFFF", "#A4D7E5F4", "#3B8495A8", "#769EADBE");
 
-        var primary = Brush(lightTheme ? "#101419" : "#F7F8FA");
+        var primary = useCustomTextColor ? new SolidColorBrush(customTextColor) : Brush(lightTheme ? "#101419" : "#F7F8FA");
         Resources["IslandControlInk"] = primary;
         if (!Resources.Contains(typeof(CheckBox)))
         {
@@ -3398,7 +3686,8 @@ internal sealed class PlayerWindow : Window
             ((Border)badge.Children[1]).Background = primary;
             ((TextBlock)badge.Children[2]).Foreground = primary;
         }
-        var secondary = Brush(customTheme ? (lightTheme ? "#252B35" : "#E5E9EF") : lightTheme ? "#525B6B" : "#BDC2C9");
+        var secondary = useCustomTextColor ? new SolidColorBrush(Color.FromArgb(225, customTextColor.R, customTextColor.G, customTextColor.B))
+            : Brush(customTheme ? (lightTheme ? "#252B35" : "#E5E9EF") : lightTheme ? "#525B6B" : "#BDC2C9");
         artwork.Background = Brush(lightTheme ? "#6C6E879B" : "#AA31343A");
         coverPlaceholder.Foreground = secondary;
         title.Foreground = smallTrack.Foreground = smallTrackRepeat.Foreground = primary;
@@ -3414,10 +3703,18 @@ internal sealed class PlayerWindow : Window
         volumeSlider.Background = timeline.Background;
         volumeSlider.Foreground = timeline.Foreground;
         foreach (var slider in new[] { inlineOpacity, windowOpacity, inlinePlacement.Size, windowPlacement == null ? null : windowPlacement.Size,
-            inlineColorControls == null ? null : inlineColorControls.Brightness, windowColorControls == null ? null : windowColorControls.Brightness })
+            inlineColorControls == null ? null : inlineColorControls.Brightness, windowColorControls == null ? null : windowColorControls.Brightness,
+            inlineTextColorControls == null ? null : inlineTextColorControls.Brightness, windowTextColorControls == null ? null : windowTextColorControls.Brightness })
         {
             if (slider == null) continue;
-            if (slider.ReadLocalValue(System.Windows.Controls.Control.TemplateProperty) == DependencyProperty.UnsetValue)
+            if (refreshMotion || slider.ReadLocalValue(System.Windows.Controls.Control.TemplateProperty) == DependencyProperty.UnsetValue)
+                slider.Template = CreateTimelineTemplate();
+            slider.Background = timeline.Background;
+            slider.Foreground = timeline.Foreground;
+        }
+        foreach (var slider in animationSpeedSliders)
+        {
+            if (refreshMotion || slider.ReadLocalValue(System.Windows.Controls.Control.TemplateProperty) == DependencyProperty.UnsetValue)
                 slider.Template = CreateTimelineTemplate();
             slider.Background = timeline.Background;
             slider.Foreground = timeline.Foreground;
@@ -3425,6 +3722,7 @@ internal sealed class PlayerWindow : Window
         speakerIcon.Foreground = secondary;
         compactClock.Foreground = largeClock.Foreground = opacityText.Foreground = primary;
         dateLabel.Foreground = secondary;
+        clockToolsToggle.Foreground = secondary;
         appStatus.Foreground = secondary;
         appSearch.Foreground = primary;
         appSearch.Background = Brush(lightTheme ? "#CFFFFFFF" : "#D023262D");
@@ -3448,8 +3746,17 @@ internal sealed class PlayerWindow : Window
         themeButton.Content = customTheme ? "Custom" : lightTheme ? "Light" : "Dark";
         SyncColorControls(inlineColorControls, primary, secondary);
         SyncColorControls(windowColorControls, primary, secondary);
+        SyncColorControls(inlineTextColorControls, primary, secondary);
+        SyncColorControls(windowTextColorControls, primary, secondary);
+        ApplyClockToolForeground(clockTool, primary);
         UpdateGlassOpacity();
         updatingAppearance = true;
+        foreach (var toggle in new[] { inlineTextColorToggle, windowTextColorToggle })
+        {
+            if (toggle == null) continue;
+            toggle.Foreground = primary;
+            toggle.IsChecked = useCustomTextColor;
+        }
         if (windowThemeChoice != null) windowThemeChoice.SelectedIndex = customTheme ? 2 : lightTheme ? 1 : 0;
         ApplyPlacementAppearance(inlinePlacement, primary);
         ApplyPlacementAppearance(windowPlacement, primary);
@@ -3550,6 +3857,7 @@ internal sealed class PlayerWindow : Window
     }
     private sealed class ColorControls
     {
+        public bool IsTextColor;
         public readonly StackPanel Root = new StackPanel { Margin = new Thickness(0, 12, 0, 0) };
         public readonly ColorBlock Picker = new ColorBlock { Height = 115, Margin = new Thickness(0, 9, 0, 9) };
         public readonly Border Swatch = new Border { Width = 24, Height = 24, CornerRadius = new CornerRadius(6), Margin = new Thickness(0, 0, 8, 0), BorderThickness = new Thickness(1) };
@@ -3558,11 +3866,52 @@ internal sealed class PlayerWindow : Window
         public readonly TextBlock BrightnessLabel = PlayerWindow.Label(12, "#FFFFFF");
         public readonly Slider Brightness = new Slider { Minimum = 0, Maximum = 100, IsMoveToPointEnabled = true, Margin = new Thickness(0, 6, 0, 0) };
     }
-    private ColorControls BuildColorControls()
+    private StackPanel BuildTextColorControls(bool external)
     {
-        var controls = new ColorControls();
+        var root = new StackPanel { Margin = new Thickness(0, 12, 0, 0) };
+        var toggle = new CheckBox { Content = "Custom text color", FontSize = 12, ToolTip = "Choose your text color. Turn off to restore automatic contrast." };
+        var controls = BuildColorControls(true);
+        if (external) { windowTextColorToggle = toggle; windowTextColorControls = controls; }
+        else { inlineTextColorToggle = toggle; inlineTextColorControls = controls; }
+        RoutedEventHandler changed = delegate
+        {
+            if (updatingAppearance || updatingColor) return;
+            useCustomTextColor = toggle.IsChecked == true;
+            ApplyAppearance();
+            SaveSettings();
+        };
+        toggle.Checked += changed;
+        toggle.Unchecked += changed;
+        root.Children.Add(toggle);
+        root.Children.Add(controls.Root);
+        return root;
+    }
+
+    private static void ApplyClockToolForeground(DependencyObject node, Brush ink)
+    {
+        var text = node as TextBlock;
+        if (text != null) text.Foreground = ink;
+        var control = node as Control;
+        if (control != null) control.Foreground = ink;
+        foreach (object child in LogicalTreeHelper.GetChildren(node))
+        {
+            var element = child as DependencyObject;
+            if (element != null) ApplyClockToolForeground(element, ink);
+        }
+    }
+
+    private void SetPickerColor(bool text, Color color)
+    {
+        if (text) customTextColor = color;
+        else { customThemeColor = color; lightTheme = IsLightColor(color); }
+        ApplyAppearance();
+    }
+
+    private ColorControls BuildColorControls(bool textColor = false)
+    {
+        var controls = new ColorControls { IsTextColor = textColor };
         var row = new DockPanel { LastChildFill = true };
-        controls.Caption.Text = "Custom color";
+        controls.Caption.Text = textColor ? "Text color" : "Custom color";
         controls.Caption.VerticalAlignment = VerticalAlignment.Center;
         DockPanel.SetDock(controls.Hex, Dock.Right);
         row.Children.Add(controls.Hex);
@@ -3573,24 +3922,20 @@ internal sealed class PlayerWindow : Window
         controls.Root.Children.Add(controls.Picker);
         controls.Root.Children.Add(controls.BrightnessLabel);
         controls.Root.Children.Add(controls.Brightness);
-        AutomationProperties.SetName(controls.Picker, "Custom theme color block");
-        AutomationProperties.SetName(controls.Hex, "Custom theme hex color");
-        AutomationProperties.SetName(controls.Brightness, "Custom theme brightness");
+        AutomationProperties.SetName(controls.Picker, textColor ? "Custom text color block" : "Custom theme color block");
+        AutomationProperties.SetName(controls.Hex, textColor ? "Custom text hex color" : "Custom theme hex color");
+        AutomationProperties.SetName(controls.Brightness, textColor ? "Custom text brightness" : "Custom theme brightness");
         controls.Picker.Changed += delegate(Color color, bool committed)
         {
             if (updatingColor) return;
-            customThemeColor = color;
-            lightTheme = IsLightColor(color);
-            ApplyAppearance();
+            SetPickerColor(textColor, color);
             if (committed) SaveSettings();
         };
         controls.Brightness.ValueChanged += delegate
         {
             if (updatingColor) return;
             controls.Picker.SetBrightness(controls.Brightness.Value / 100);
-            customThemeColor = controls.Picker.SelectedColor;
-            lightTheme = IsLightColor(customThemeColor);
-            ApplyAppearance();
+            SetPickerColor(textColor, controls.Picker.SelectedColor);
             if (!controls.Brightness.IsMouseCaptureWithin) SaveSettings();
         };
         controls.Brightness.AddHandler(Thumb.DragCompletedEvent, new DragCompletedEventHandler(delegate { SaveSettings(); }));
@@ -3602,24 +3947,22 @@ internal sealed class PlayerWindow : Window
             {
                 if (value.Length != 7 || value[0] != '#') throw new FormatException();
                 var color = (Color)ColorConverter.ConvertFromString(value);
-                customThemeColor = Color.FromRgb(color.R, color.G, color.B);
-                lightTheme = IsLightColor(customThemeColor);
+                SetPickerColor(textColor, Color.FromRgb(color.R, color.G, color.B));
                 controls.Hex.ToolTip = "Enter a color such as #5279C7";
-                ApplyAppearance();
                 SaveSettings();
             }
             catch (Exception error)
             {
                 if (!(error is FormatException) && !(error is ArgumentException)) throw;
                 controls.Hex.ToolTip = "Use a six-digit hex color, for example #5279C7";
-                controls.Hex.Text = ColorHex(customThemeColor);
+                controls.Hex.Text = ColorHex(textColor ? customTextColor : customThemeColor);
             }
         };
         controls.Hex.LostKeyboardFocus += delegate { applyHex(); };
         controls.Hex.KeyDown += delegate(object sender, KeyEventArgs args)
         {
             if (args.Key == Key.Enter) { applyHex(); args.Handled = true; }
-            else if (args.Key == Key.Escape) { controls.Hex.Text = ColorHex(customThemeColor); args.Handled = true; }
+            else if (args.Key == Key.Escape) { controls.Hex.Text = ColorHex(textColor ? customTextColor : customThemeColor); args.Handled = true; }
         };
         return controls;
     }
@@ -3629,17 +3972,19 @@ internal sealed class PlayerWindow : Window
         updatingColor = true;
         try
         {
-            controls.Root.Visibility = customTheme ? Visibility.Visible : Visibility.Collapsed;
-            controls.Picker.SelectedColor = customThemeColor;
+            bool enabled = controls.IsTextColor ? useCustomTextColor : customTheme;
+            Color selected = controls.IsTextColor ? customTextColor : customThemeColor;
+            controls.Root.Visibility = enabled ? Visibility.Visible : Visibility.Collapsed;
+            controls.Picker.SelectedColor = selected;
             controls.Brightness.Value = controls.Picker.Brightness * 100;
             controls.BrightnessLabel.Text = "Brightness  " + Math.Round(controls.Brightness.Value) + "%";
             controls.Caption.Foreground = controls.Hex.Foreground = primary;
             controls.BrightnessLabel.Foreground = secondary;
-            controls.Swatch.Background = new SolidColorBrush(customThemeColor);
+            controls.Swatch.Background = new SolidColorBrush(selected);
             controls.Swatch.BorderBrush = Brush(lightTheme ? "#33818A9B" : "#66FFFFFF");
             controls.Hex.Background = Brush(lightTheme ? "#90FFFFFF" : "#32000000");
             controls.Hex.BorderBrush = controls.Swatch.BorderBrush;
-            if (!controls.Hex.IsKeyboardFocusWithin) controls.Hex.Text = ColorHex(customThemeColor);
+            if (!controls.Hex.IsKeyboardFocusWithin) controls.Hex.Text = ColorHex(selected);
         }
         finally { updatingColor = false; }
     }
@@ -3729,7 +4074,7 @@ internal sealed class PlayerWindow : Window
         if (card == null) return;
         card.Background = Brush(lightTheme ? "#C0FFFFFF" : "#0DFFFFFF");
         card.BorderBrush = Brush(lightTheme ? "#15818A9B" : "#14FFFFFF");
-        card.Heading.Foreground = Brush(lightTheme ? "#354150" : "#C3CEDD");
+        card.Heading.Foreground = useCustomTextColor ? new SolidColorBrush(customTextColor) : Brush(lightTheme ? "#354150" : "#C3CEDD");
     }
 
     private sealed class PlacementControls
@@ -4120,9 +4465,14 @@ internal sealed class PlayerWindow : Window
         windowAppearanceCard.Body.Children.Add(themes);
         windowColorControls = BuildColorControls();
         windowAppearanceCard.Body.Children.Add(windowColorControls.Root);
+        windowAppearanceCard.Body.Children.Add(BuildTextColorControls(true));
         windowAppearanceCard.Body.Children.Add(opacityLabel);
         windowAppearanceCard.Body.Children.Add(opacity);
         windowAppearanceCard.Body.Children.Add(windowPlacement.Appearance);
+        var speedControl = BuildAnimationSpeedControl();
+        windowAppearanceCard.Body.Children.Add(speedControl);
+        var windowSpeedSlider = animationSpeedSliders[animationSpeedSliders.Count - 1];
+        settingsWindow.Closed += delegate { animationSpeedSliders.Remove(windowSpeedSlider); };
         form.Children.Add(windowAppearanceCard);
         form.Children.Add(windowPlacement.Root);
 
@@ -4150,10 +4500,14 @@ internal sealed class PlayerWindow : Window
             windowOpacityLabel = null;
             windowAppearanceCard = null;
             windowColorControls = null;
+            windowTextColorControls = null;
+            windowTextColorToggle = null;
             windowThemeChoice = null;
         };
         var settingsScroll = new ScrollViewer { Content = form, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
         settingsScroll.Resources.Add(typeof(ScrollBar), CreateGlassScrollBarStyle());
+        EnableSmoothScrolling(settingsScroll);
+        settingsWindow.Closed += delegate { smoothScrollers.RemoveAll(state => state.View == settingsScroll); };
         settingsWindow.Content = settingsScroll;
         update();
         settingsWindow.Show();
@@ -4198,12 +4552,12 @@ internal sealed class PlayerWindow : Window
                                         <ControlTemplate.Triggers>
                                             <Trigger Property='IsMouseOver' Value='True'>
                                                 <Trigger.EnterActions><BeginStoryboard><Storyboard>
-                                                    <DoubleAnimation Storyboard.TargetName='Glass' Storyboard.TargetProperty='(UIElement.RenderTransform).(ScaleTransform.ScaleX)' To='1.25' Duration='0:0:0.18'/>
-                                                    <DoubleAnimation Storyboard.TargetName='Glass' Storyboard.TargetProperty='(UIElement.RenderTransform).(ScaleTransform.ScaleY)' To='1.25' Duration='0:0:0.18'/>
+                                                    <DoubleAnimation Storyboard.TargetName='Glass' Storyboard.TargetProperty='(UIElement.RenderTransform).(ScaleTransform.ScaleX)' To='1.25' Duration='0:0:0.18'><DoubleAnimation.EasingFunction><CubicEase EasingMode='EaseOut' /></DoubleAnimation.EasingFunction></DoubleAnimation>
+                                                    <DoubleAnimation Storyboard.TargetName='Glass' Storyboard.TargetProperty='(UIElement.RenderTransform).(ScaleTransform.ScaleY)' To='1.25' Duration='0:0:0.18'><DoubleAnimation.EasingFunction><CubicEase EasingMode='EaseOut' /></DoubleAnimation.EasingFunction></DoubleAnimation>
                                                 </Storyboard></BeginStoryboard></Trigger.EnterActions>
                                                 <Trigger.ExitActions><BeginStoryboard><Storyboard>
-                                                    <DoubleAnimation Storyboard.TargetName='Glass' Storyboard.TargetProperty='(UIElement.RenderTransform).(ScaleTransform.ScaleX)' To='1' Duration='0:0:0.15'/>
-                                                    <DoubleAnimation Storyboard.TargetName='Glass' Storyboard.TargetProperty='(UIElement.RenderTransform).(ScaleTransform.ScaleY)' To='1' Duration='0:0:0.15'/>
+                                                    <DoubleAnimation Storyboard.TargetName='Glass' Storyboard.TargetProperty='(UIElement.RenderTransform).(ScaleTransform.ScaleX)' To='1' Duration='0:0:0.15'><DoubleAnimation.EasingFunction><CubicEase EasingMode='EaseOut' /></DoubleAnimation.EasingFunction></DoubleAnimation>
+                                                    <DoubleAnimation Storyboard.TargetName='Glass' Storyboard.TargetProperty='(UIElement.RenderTransform).(ScaleTransform.ScaleY)' To='1' Duration='0:0:0.15'><DoubleAnimation.EasingFunction><CubicEase EasingMode='EaseOut' /></DoubleAnimation.EasingFunction></DoubleAnimation>
                                                 </Storyboard></BeginStoryboard></Trigger.ExitActions>
                                             </Trigger>
                                             <Trigger Property='IsDragging' Value='True'>
@@ -4220,7 +4574,7 @@ internal sealed class PlayerWindow : Window
         </Setter.Value>
     </Setter>
 </Style>";
-        return (Style)System.Windows.Markup.XamlReader.Parse(markup);
+        return (Style)System.Windows.Markup.XamlReader.Parse(AnimationMarkup(markup));
     }
 
     private static ControlTemplate CreateChoiceTemplate(bool radio)
@@ -4236,7 +4590,7 @@ internal sealed class PlayerWindow : Window
             + "<ControlTemplate.Triggers><Trigger Property='IsChecked' Value='True'><Setter TargetName='Mark' Property='Visibility' Value='Visible'/></Trigger>"
             + "<Trigger Property='IsEnabled' Value='False'><Setter Property='Opacity' Value='0.45'/></Trigger>"
             + "<Trigger Property='IsKeyboardFocused' Value='True'><Setter Property='Opacity' Value='0.7'/></Trigger></ControlTemplate.Triggers></ControlTemplate>";
-        return (ControlTemplate)System.Windows.Markup.XamlReader.Parse(markup);
+        return (ControlTemplate)System.Windows.Markup.XamlReader.Parse(AnimationMarkup(markup));
     }
 
     private static ControlTemplate CreateTimelineTemplate(bool originalMusic = true)
@@ -4298,8 +4652,8 @@ internal sealed class PlayerWindow : Window
                                     <Trigger.ExitActions>
                                         <BeginStoryboard>
                                             <Storyboard>
-                                                <DoubleAnimation Storyboard.TargetName='Knob' Storyboard.TargetProperty='(UIElement.RenderTransform).(ScaleTransform.ScaleX)' To='1' Duration='0:0:0.165' />
-                                                <DoubleAnimation Storyboard.TargetName='Knob' Storyboard.TargetProperty='(UIElement.RenderTransform).(ScaleTransform.ScaleY)' To='1' Duration='0:0:0.165' />
+                                                <DoubleAnimation Storyboard.TargetName='Knob' Storyboard.TargetProperty='(UIElement.RenderTransform).(ScaleTransform.ScaleX)' To='1' Duration='0:0:0.165' ><DoubleAnimation.EasingFunction><CubicEase EasingMode='EaseOut' /></DoubleAnimation.EasingFunction></DoubleAnimation>
+                                                <DoubleAnimation Storyboard.TargetName='Knob' Storyboard.TargetProperty='(UIElement.RenderTransform).(ScaleTransform.ScaleY)' To='1' Duration='0:0:0.165' ><DoubleAnimation.EasingFunction><CubicEase EasingMode='EaseOut' /></DoubleAnimation.EasingFunction></DoubleAnimation>
                                             </Storyboard>
                                         </BeginStoryboard>
                                     </Trigger.ExitActions>
@@ -4331,7 +4685,7 @@ internal sealed class PlayerWindow : Window
                 .Replace("Color='#C7E8F4FF'", "Color='#FFFFFFFF'")
                 .Replace("Color='#DB3C4855'", "Color='#FFFFFFFF'");
         }
-        return (ControlTemplate)System.Windows.Markup.XamlReader.Parse(template);
+        return (ControlTemplate)System.Windows.Markup.XamlReader.Parse(AnimationMarkup(template));
     }
 
     private sealed class SystemAudioVolume : IDisposable
@@ -4464,14 +4818,20 @@ internal sealed class PlayerWindow : Window
         private int[] sumRed;
         private int[] sumGreen;
         private int[] sumBlue;
+        private bool updating, disposed;
 
-        public void Update(Image view, IntPtr window, Point origin, Point end, Rect frame, double expansion)
+        public async void Update(Image view, IntPtr window, Point origin, Point end, Rect frame, double expansion)
         {
+            // Only one background calculation may own the reusable pixel buffers.
+            if (updating || disposed) return;
+            updating = true;
+            try
+            {
             int width = Math.Max(1, (int)Math.Round(end.X - origin.X));
             int height = Math.Max(1, (int)Math.Round(end.Y - origin.Y));
             if (capture == null || capture.Width != width || capture.Height != height)
             {
-                Dispose();
+                ReleaseCapture();
                 capture = new System.Drawing.Bitmap(width, height, System.Drawing.Imaging.PixelFormat.Format32bppRgb);
                 graphics = System.Drawing.Graphics.FromImage(capture);
                 input = new int[width * height];
@@ -4499,6 +4859,9 @@ internal sealed class PlayerWindow : Window
                 System.Drawing.Imaging.ImageLockMode.ReadOnly, System.Drawing.Imaging.PixelFormat.Format32bppRgb);
             try { Marshal.Copy(data.Scan0, input, 0, input.Length); }
             finally { capture.UnlockBits(data); }
+            // Keep the expensive diffusion and shading work off the animation thread.
+            await Task.Run(delegate
+            {
             BuildColorSums(width, height);
 
             double scaleX = width / SurfaceWidth;
@@ -4543,9 +4906,12 @@ internal sealed class PlayerWindow : Window
                     output[y * TextureWidth + x] = Shade(color, edgeShade, reflection);
                 }
             }
-
+            });
+            if (disposed) return;
             texture.WritePixels(new Int32Rect(0, 0, TextureWidth, TextureHeight), output, TextureWidth * 4, 0);
             if (view.Source != texture) view.Source = texture;
+            }
+            finally { updating = false; }
         }
 
         private static double Clamp01(double value)
@@ -4598,6 +4964,12 @@ internal sealed class PlayerWindow : Window
         }
 
         public void Dispose()
+        {
+            disposed = true;
+            ReleaseCapture();
+        }
+
+        private void ReleaseCapture()
         {
             if (graphics != null) graphics.Dispose();
             if (capture != null) capture.Dispose();
@@ -4723,8 +5095,11 @@ internal sealed class PlayerWindow : Window
     private sealed class EdgeGlare : FrameworkElement
     {
         private readonly Pen[] segments = new Pen[18];
-        private readonly Vector[] directions = new Vector[160];
+        private double topLeftAnchor, bottomRightAnchor, cornerTravel, highlightStep;
+        private double trackWidth, trackHeight;
         private PathGeometry track;
+        private Point[] trackPoints;
+        private double[] trackDistances;
         private Point center;
         private double location;
         private bool tracking;
@@ -4735,7 +5110,7 @@ internal sealed class PlayerWindow : Window
             for (int i = 0; i < segments.Length; i++)
             {
                 double fade = Math.Sin(Math.PI * (i + 1) / (segments.Length + 1));
-                var tint = new SolidColorBrush(Color.FromArgb((byte)(144 * fade * fade), 232, 244, 255));
+                var tint = new SolidColorBrush(Color.FromArgb((byte)(166 * fade * fade), 232, 244, 255));
                 var pen = new Pen(tint, 0.65 + 0.65 * fade) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round };
                 pen.Freeze();
                 segments[i] = pen;
@@ -4744,16 +5119,55 @@ internal sealed class PlayerWindow : Window
 
         public void SetTrack(PathGeometry path, double width, double height)
         {
-            track = path;
-            center = new Point(width / 2, height / 2);
-            for (int i = 0; i < directions.Length; i++)
+            track = path.GetFlattenedPathGeometry(0.5, ToleranceType.Absolute);
+            track.Freeze();
+            var points = new List<Point>();
+            foreach (PathFigure figure in track.Figures)
             {
-                Point point, tangent;
-                track.GetPointAtFractionLength((double)i / directions.Length, out point, out tangent);
-                Vector direction = point - center;
-                direction.Normalize();
-                directions[i] = direction;
+                points.Add(figure.StartPoint);
+                foreach (PathSegment segment in figure.Segments)
+                {
+                    var line = segment as LineSegment;
+                    var lines = segment as PolyLineSegment;
+                    if (line != null) points.Add(line.Point);
+                    else if (lines != null) foreach (Point point in lines.Points) points.Add(point);
+                }
+                if (figure.IsClosed) points.Add(figure.StartPoint);
             }
+            trackPoints = points.ToArray();
+            trackDistances = new double[trackPoints.Length];
+            for (int i = 1; i < trackPoints.Length; i++)
+                trackDistances[i] = trackDistances[i - 1] + (trackPoints[i] - trackPoints[i - 1]).Length;
+            center = new Point(width / 2, height / 2);
+            trackWidth = width;
+            trackHeight = height;
+            double perimeter = Math.Max(1, trackDistances[trackDistances.Length - 1]);
+            cornerTravel = Math.Min(10, Math.Min(width, height) * .12) / perimeter;
+            highlightStep = Math.Min(.0035, 2.5 / perimeter);
+            double bestTopLeft = double.MaxValue, bestBottomRight = double.MaxValue;
+            for (int i = 0; i < 240; i++)
+            {
+                double fraction = (double)i / 240;
+                Point point = TrackPoint(fraction);
+                double tl = point.X * point.X + point.Y * point.Y;
+                double br = (width - point.X) * (width - point.X) + (height - point.Y) * (height - point.Y);
+                if (tl < bestTopLeft) { bestTopLeft = tl; topLeftAnchor = fraction; }
+                if (br < bestBottomRight) { bestBottomRight = br; bottomRightAnchor = fraction; }
+            }
+        }
+
+        private Point TrackPoint(double fraction)
+        {
+            if (trackPoints.Length == 0) return center;
+            double distance = fraction * trackDistances[trackDistances.Length - 1];
+            int index = Array.BinarySearch(trackDistances, distance);
+            if (index >= 0) return trackPoints[index];
+            index = ~index;
+            if (index == 0) return trackPoints[0];
+            if (index >= trackPoints.Length) return trackPoints[trackPoints.Length - 1];
+            double span = trackDistances[index] - trackDistances[index - 1];
+            return trackPoints[index - 1] + (trackPoints[index] - trackPoints[index - 1])
+                * (span > 0 ? (distance - trackDistances[index - 1]) / span : 0);
         }
 
         public void Frame(Point cursor, double delta, double reveal)
@@ -4766,25 +5180,9 @@ internal sealed class PlayerWindow : Window
                 return;
             }
 
-            Vector aim = cursor - center;
-            double target = location;
-            if (aim.LengthSquared > 16)
-            {
-                aim.Normalize();
-                double best = -2;
-                for (int i = 0; i < directions.Length; i++)
-                {
-                    double alignment = directions[i] * aim;
-                    if (alignment <= best) continue;
-                    best = alignment;
-                    target = (double)i / directions.Length;
-                }
-            }
-
-            double offset = target - location;
-            offset -= Math.Round(offset);
-            location = tracking ? location + offset * (1 - Math.Exp(-7.5 * delta)) : target;
-            location -= Math.Floor(location);
+            double target = Clamp((cursor.X - center.X) / Math.Max(1, center.X) * .65
+                + (cursor.Y - center.Y) / Math.Max(1, center.Y) * .35, -1, 1);
+            location = tracking ? location + (target - location) * (1 - Math.Exp(-7.5 * delta)) : target;
             tracking = true;
             Opacity = strength;
             InvalidateVisual();
@@ -4793,22 +5191,30 @@ internal sealed class PlayerWindow : Window
         protected override void OnRender(DrawingContext drawing)
         {
             if (track == null || Opacity <= 0) return;
-            DrawHighlight(drawing, location);
-            drawing.PushOpacity(0.29);
-            DrawHighlight(drawing, location + 0.5);
+            DrawHighlight(drawing, topLeftAnchor + location * cornerTravel, true);
+            drawing.PushOpacity(0.34);
+            DrawHighlight(drawing, bottomRightAnchor - location * cornerTravel, false);
             drawing.Pop();
         }
 
-        private void DrawHighlight(DrawingContext drawing, double head)
+        private bool InGlareCorner(Point point, bool topLeft)
+        {
+            double cornerWidth = Math.Min(55, trackWidth * .3);
+            double cornerHeight = Math.Min(45, trackHeight * .45);
+            return topLeft ? point.X <= cornerWidth && point.Y <= cornerHeight
+                : point.X >= trackWidth - cornerWidth && point.Y >= trackHeight - cornerHeight;
+        }
+
+        private void DrawHighlight(DrawingContext drawing, double head, bool topLeft)
         {
             for (int i = 0; i < segments.Length; i++)
             {
-                Point from, to, tangent;
-                double start = head + (i - segments.Length / 2.0) * 0.0035;
-                double end = start + 0.0035;
-                track.GetPointAtFractionLength(start - Math.Floor(start), out from, out tangent);
-                track.GetPointAtFractionLength(end - Math.Floor(end), out to, out tangent);
-                drawing.DrawLine(segments[i], from, to);
+                double start = head + (i - segments.Length / 2.0) * highlightStep;
+                double end = start + highlightStep;
+                Point from = TrackPoint(start - Math.Floor(start));
+                Point to = TrackPoint(end - Math.Floor(end));
+                if (InGlareCorner(from, topLeft) && InGlareCorner(to, topLeft))
+                    drawing.DrawLine(segments[i], from, to);
             }
         }
     }
