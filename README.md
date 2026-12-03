@@ -6,6 +6,8 @@ Licensed under the [MIT License](LICENSE). Copyright © 2026 Ethan Gomez.
 
 Attach it to a screen edge, tuck it into a corner, or let it float. Expand it for controls, then collapse it back into a compact display.
 
+Found a problem? [Report a bug](https://github.com/Ego-tistic/winknotch/issues/new?template=bug_report.yml) or [browse existing reports](https://github.com/Ego-tistic/winknotch/issues).
+
 ## Features
 
 - Media controls for players exposing Windows media sessions, including Spotify and Apple Music.

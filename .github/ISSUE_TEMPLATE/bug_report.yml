@@ -1,0 +1,57 @@
+name: Bug report
+description: Report a problem with WinKnotch.
+title: "[Bug]: "
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping improve WinKnotch! Describe the problem below. Screenshots or a short recording are especially helpful for animation and layout bugs.
+        For a security vulnerability, use the private reporting link instead of a public issue.
+  - type: input
+    id: version
+    attributes:
+      label: WinKnotch version
+      description: Which release are you using?
+      placeholder: "For example: Beta 5"
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows version
+      placeholder: "For example: Windows 11 24H2"
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: What happened?
+      description: Describe the bug and what you expected to happen instead.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open...
+        2. Click...
+        3. The problem happens when...
+    validations:
+      required: true
+  - type: textarea
+    id: setup
+    attributes:
+      label: Relevant setup
+      description: For display bugs, include screen scaling, monitor count, and island placement. For media bugs, include the player. Mention any settings that seem relevant.
+  - type: textarea
+    id: screenshots
+    attributes:
+      label: Screenshots or recording
+      description: Drag images or a short video here. Remove personal information from screenshots before sharing.
+  - type: textarea
+    id: extra
+    attributes:
+      label: Anything else?
+      description: Optional error messages, workarounds, or other helpful details. Do not include passwords or private notes.
