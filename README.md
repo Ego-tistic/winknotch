@@ -26,7 +26,7 @@ Attach it to a screen edge, tuck it into a corner, or let it float. Expand it fo
 - File shelf between Apps and Files: drop files onto the island, then drag them into another app. Originals stay in place.
 - Microphone mute and input-volume controls inside the Media audio expansion.
 - Focus beside Wake-up with 15-, 25-, and 50-minute sessions, pause/reset, and five-minute breaks.
-- Click the battery badge to split off a battery-details bubble with charge, estimated runtime and time to full, health from capacity readings, and power rate when reported. Temperature displays Unavailable because the selected Windows battery-report API does not provide it. The optional `--battery-preview` launch argument supplies clearly labeled sample readings only when no battery is detected.
+- Click the battery badge to split off a battery-details bubble with charge, estimated runtime and time to full, health from capacity readings, and power rate when reported. Temperature displays Unavailable because the selected Windows battery-report API does not provide it.
 - A small queue button under album artwork opens a separate bubble. It reads accessible queue lists from Apple Music or Spotify when the player exposes them; otherwise it explains how to open the player's queue. Windows media-session metadata alone does not include upcoming songs.
 
 ## Run

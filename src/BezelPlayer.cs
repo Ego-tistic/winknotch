@@ -159,7 +159,6 @@ internal sealed partial class PlayerWindow : Window
     private bool controllerEnabled = true;
     private bool use24HourTime;
     private bool showBatteryPercentage = true;
-    private readonly bool batteryPreview = Array.IndexOf(Environment.GetCommandLineArgs(), "--battery-preview") >= 0;
     private double nextBatteryPoll;
     private readonly TextBlock batteryStatus = new TextBlock { FontSize = 11, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(45, 0, 45, 18), IsHitTestVisible = false, Visibility = Visibility.Collapsed };
     private readonly Grid compactBattery = CreateBatteryBadge();
@@ -1099,7 +1098,7 @@ internal sealed partial class PlayerWindow : Window
             PositionWindow();
         }
         double targetWidth = IsSideDock ? SideMediaWidth : measuredMediaWidth;
-        if ((showBatteryPercentage || batteryPreview) && batteryAvailable) targetWidth = Math.Max(304, targetWidth);
+        if (showBatteryPercentage && batteryAvailable) targetWidth = Math.Max(304, targetWidth);
         double targetHeight = (IsSideDock ? SideMediaHeight : MediaHeight) + 6 + outputPanel.Height + (outputPanel.Height > .5 ? 8 : 0) + (alarmAt.HasValue || alarmRinging ? 29 : 0);
         if (page == 0)
         {
@@ -1297,7 +1296,7 @@ internal sealed partial class PlayerWindow : Window
         bool compactAlarm = alarmRinging || alarmAt.HasValue || focusRunning;
         compactMediaWidth = SpringToward(compactMediaWidth, hasMedia ? ClosedWidth : idleCompactWidth, ref compactMediaWidthVelocity, 18, delta);
         double compactWidth = compactAlarm ? 210 : compactIsClock ? (IsSideDock ? SideClockWidth : TopClockWidth) : IsSideDock ? SideClosedWidth : compactMediaWidth;
-        bool batteryVisible = (showBatteryPercentage || batteryPreview) && batteryAvailable;
+        bool batteryVisible = showBatteryPercentage && batteryAvailable;
         compactClock.Measure(new System.Windows.Size(Double.PositiveInfinity, Double.PositiveInfinity));
         double clockTextWidth = Math.Max(0, compactClock.DesiredSize.Width - compactClock.Margin.Left - compactClock.Margin.Right);
         if (compactIsClock && !IsSideDock) compactWidth = Math.Max(185, clockTextWidth + (batteryVisible ? 94 : 40));
@@ -4831,8 +4830,6 @@ internal sealed partial class PlayerWindow : Window
                     percent = (int)Math.Max(0, Math.Min(100, Math.Round(100.0 * native.RemainingCapacity / native.MaxCapacity)));
             }
         }
-        bool preview = batteryPreview && !available;
-        if (preview) { available = true; percent = 72; pluggedIn = false; }
         batteryAvailable = available;
         batteryPercent = percent;
         ApplyBatteryColor();
@@ -4842,7 +4839,7 @@ internal sealed partial class PlayerWindow : Window
             {
                 string value = percent >= 0 ? percent + "%" : "—";
                 ((TextBlock)badge.Children[2]).Text = value;
-                string description = preview ? "Battery preview · simulated 72%" : (pluggedIn ? "Battery connected to power · " : "Battery power · ") + (percent >= 0 ? value : "Percentage unavailable");
+                string description = (pluggedIn ? "Battery connected to power · " : "Battery power · ") + (percent >= 0 ? value : "Percentage unavailable");
                 badge.ToolTip = description;
                 AutomationProperties.SetName(badge, description);
             }

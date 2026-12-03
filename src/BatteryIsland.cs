@@ -70,14 +70,14 @@ internal sealed partial class PlayerWindow
 
     private sealed class BatteryDetails
     {
-        public bool Present, Preview;
+        public bool Present;
         public string Status = "Unavailable";
         public int Percent = -1;
         public int? Full, Design, Rate;
         public double? RemainingHours, ChargingHours;
     }
 
-    private static BatteryDetails ReadBatteryDetails(bool allowPreview)
+    private static BatteryDetails ReadBatteryDetails()
     {
         var data = new BatteryDetails();
         try
@@ -106,8 +106,6 @@ internal sealed partial class PlayerWindow
             }
         }
         catch (Exception error) { Debug.WriteLine(error); }
-        if (!data.Present && allowPreview)
-            return new BatteryDetails { Present = true, Preview = true, Percent = 72, Status = "Discharging", Full = 55200, Design = 60000, Rate = -12000, RemainingHours = 3.312 };
         return data;
     }
 
@@ -125,7 +123,7 @@ internal sealed partial class PlayerWindow
         Window requestedBubble = batteryBubble;
         try
         {
-            var data = await Task.Run(delegate { return ReadBatteryDetails(batteryPreview); });
+            var data = await Task.Run(delegate { return ReadBatteryDetails(); });
             if (appClosing || requestedBubble != batteryBubble) return;
             batteryBubbleSummary.Text = data.Present ? (data.Percent >= 0 ? data.Percent + "%" : "Battery") + " · " + data.Status : "Battery unavailable";
             batteryReadings["Health"].Text = data.Full > 0 && data.Design > 0
@@ -136,7 +134,7 @@ internal sealed partial class PlayerWindow
             batteryReadings["Design capacity"].Text = data.Design > 0 ? (data.Design.Value / 1000.0).ToString("0.0") + " Wh" : "Unavailable";
             batteryReadings["Power rate"].Text = data.Rate.HasValue && data.Rate.Value != 0 ? (Math.Abs((double)data.Rate.Value) / 1000).ToString("0.0") + " W " + (data.Rate.Value > 0 ? "in" : "out") : "Unavailable";
             batteryReadings["Temperature"].Text = "Unavailable";
-            batteryBubbleNote.Text = (data.Preview ? "PREVIEW · Sample readings, not your PC's battery.\n" : "") + "Times vary with use and charging speed. Health is full-charge capacity ÷ design capacity. This Windows battery report does not expose temperature.";
+            batteryBubbleNote.Text = "Times vary with use and charging speed. Health is full-charge capacity ÷ design capacity. This Windows battery report does not expose temperature.";
         }
         catch (Exception error) { Debug.WriteLine(error); if (requestedBubble == batteryBubble) batteryBubbleSummary.Text = "Battery readings unavailable"; }
         finally { batteryDetailsPending = false; }
