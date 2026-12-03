@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "candidateSha256": null,
+  "bitdefender": {
+    "status": "submitted-build-confirmed-clean",
+    "reviewedSha256": "2cbc911229fa64695182817641ffe25181f5bb19129020e2f2c1ff3b882e0297",
+    "caseReference": "1011772517",
+    "decisionDateUtc": "2026-11-30T01:52:00Z"
+  },
+  "cleanMachine": {
+    "status": "not-tested",
+    "testedSha256": null,
+    "antivirusExclusionsPresent": null,
+    "antivirusProductVersion": null,
+    "definitionsDateUtc": null,
+    "testedDateUtc": null,
+    "evidence": null
+  }
+}

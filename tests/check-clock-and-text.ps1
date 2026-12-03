@@ -26,8 +26,8 @@ try {
     if(-not $stopwatch.IsRunning){throw 'Collapsing tools stopped the stopwatch'}
     if($type.GetField('clockToolIndex',$flags).GetValue($window) -ne 0 -or $actions.Visibility -ne 'Collapsed'){throw 'Collapsed tools did not return to clock'}
     if($type.GetField('alarmAt',$flags).GetValue($window) -ne $due){throw 'Collapsing tools changed the timer'}
-    $cycle=$type.GetMethod('NextIslandTab',$static)
-    if($cycle.Invoke($null,@(0,1)) -ne 1 -or $cycle.Invoke($null,@(1,1)) -ne 3 -or $cycle.Invoke($null,@(3,1)) -ne 0 -or $cycle.Invoke($null,@(0,-1)) -ne 3){throw 'Tab cycling order is incorrect'}
+    $cycle=$type.GetMethod('NextIslandTab',$flags)
+    $visited=@(); $page=0; for($i=0;$i -lt 6;$i++){if($visited -contains $page){throw 'Tab cycle repeated before visiting every tab'};$visited+=$page;$next=$cycle.Invoke($window,@($page,1));if($cycle.Invoke($window,@($next,-1)) -ne $page){throw 'Tab cycling directions disagree'};$page=$next};if($page -ne 0 -or @($visited | Sort-Object -Unique).Count -ne 6){throw 'Tab cycling omitted a tab'}
     $background=$type.GetField('customThemeColor',$flags).GetValue($window)
     $textToggle=$type.GetField('inlineTextColorToggle',$flags).GetValue($window)
     $textToggle.IsChecked=$true

@@ -1,4 +1,4 @@
-﻿param()
+param()
 $ErrorActionPreference = 'Stop'
 $framework = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319'
 $compiler = Join-Path $framework 'csc.exe'
@@ -18,7 +18,7 @@ $references = @(
     "$framework/WPF/UIAutomationClient.dll"
 )
 if (Test-Path -LiteralPath "$metadata/Windows.Media.winmd") {
-    $references += @("$metadata/Windows.Foundation.winmd", "$metadata/Windows.Media.winmd", "$metadata/Windows.Storage.winmd")
+    $references += @("$metadata/Windows.Foundation.winmd", "$metadata/Windows.Media.winmd", "$metadata/Windows.Storage.winmd", "$metadata/Windows.Devices.winmd", "$metadata/Windows.System.winmd")
 } else {
     $unionMetadata = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\UnionMetadata'
     $windowsMetadata = Get-ChildItem -LiteralPath $unionMetadata -Filter Windows.winmd -Recurse -ErrorAction SilentlyContinue |
@@ -31,7 +31,7 @@ $output = Join-Path $PSScriptRoot 'artifacts'
 New-Item -ItemType Directory -Force -Path $output | Out-Null
 $compilerArguments = @('/nologo', '/target:winexe', '/optimize+', "/out:$output/WinKnotch.exe")
 $compilerArguments += @($references | ForEach-Object { "/r:$_" })
-$compilerArguments += Join-Path $PSScriptRoot 'src/BezelPlayer.cs'
+$compilerArguments += @(Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'src') -Filter '*.cs' | ForEach-Object FullName)
 & $compiler @compilerArguments
 if ($LASTEXITCODE -ne 0) { throw 'Windows build failed.' }
 Write-Output "Built $output\WinKnotch.exe"
